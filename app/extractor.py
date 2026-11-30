@@ -254,16 +254,22 @@ def _normalizar(d: dict) -> dict:
 # ---------------------------------------------------------------- chamadas
 def _espera(e) -> float:
     """Segundos pedidos pelo Groq num erro 429 (cabeçalho Retry-After ou 'try again in 1m2.5s')."""
+    # Pega o atributo da Exception
     h = getattr(getattr(e, "response", None), "headers", None) or {}
+    # Retorna o tempo para a próxima chamada da API do Groq
     if h.get("retry-after"):
         try:
             return float(h["retry-after"])
         except ValueError:
             pass
+    # Procura o tempo dentro da Exception usando RegEx
     m = re.search(r"try again in\s+([0-9hms.]+)", str(e))
     if not m:
+        # Se não achar retorna 20 segundos
         return 20.0
+    # Salva as medidas do tempo para converter em segundos(horas, minuto, segundos, e milissegundos).
     mult = {"h": 3600, "m": 60, "s": 1, "ms": 0.001}
+    # Procura o tempo dentro da Exception usando as medidas de tempo, ou retorna 20s
     return sum(float(v) * mult[u] for v, u in re.findall(r"(\d+(?:\.\d+)?)(ms|h|m|s)", m.group(1))) or 20.0
 
 
@@ -272,24 +278,30 @@ def _groq(modelo: str, messages: list, json_mode: bool) -> str:
     chave = os.getenv("GROQ_API_KEY")
     if not chave:
         raise RuntimeError("GROQ_API_KEY não configurada")
+    # Se o json mode for true salva o formato da resposta como json
     kw = {"response_format": {"type": "json_object"}} if json_mode else {}
     cliente = OpenAI(base_url="https://api.groq.com/openai/v1", api_key=chave, timeout=120, max_retries=0)
     for tentativa in range(4):
         try:
-            r = cliente.chat.completions.create(model=modelo, messages=messages, temperature=0,
-                                                max_completion_tokens=MAX_SAIDA, **kw)
+            # Chama a API
+            r = cliente.chat.completions.create(model=modelo, messages=messages, temperature=0, max_completion_tokens=MAX_SAIDA, **kw)
             break
         except Exception as e:
+            # Trata o erro de limite de requisição
             espera = _espera(e) + 1
             if getattr(e, "status_code", None) == 429 and tentativa < 3 and espera <= 90:
+                # Mostra um aviso no terminal que está aguardando para uma nova requisição
                 print(f"[extractor] limite de uso do Groq; aguardando {espera:.0f}s ({tentativa + 1}/3)", flush=True)
                 time.sleep(espera)
                 continue
             raise
+    # Mostra a razão assim que a API finaliza a requisição
     print(f"[extractor] Groq {modelo}: finish_reason={r.choices[0].finish_reason}", flush=True)
+    # Retorna o conteúdo da mensagem
     return r.choices[0].message.content
 
 
+# Quando a API do Groq falha, uma requisição é mandada para o Cloudflare
 def _cloudflare(messages: list) -> str:
     conta = os.getenv("ACCOUNT_ID") or os.getenv("CLOUDFLARE_ACCOUNT_ID")
     r = requests.post(f"https://api.cloudflare.com/client/v4/accounts/{conta}/ai/v1/chat/completions",
@@ -303,19 +315,25 @@ def _cloudflare(messages: list) -> str:
 
 
 def _mensagens(texto: str, imagens: list, lista: dict) -> list:
+    # Salva o modelo de resposta que precisamos
     schema = json.dumps(COTACAO_TOOL["input_schema"], ensure_ascii=False, separators=(",", ":"))
     sistema = ("Você é especialista em extrair dados de cotações de fornecedores. Responda APENAS com um objeto JSON "
                f"válido que siga este JSON Schema:\n{schema}")
+    # Para cada item na lista que o usuário quer procurar nas cotações separa o código e o nome com '|'
     prompt = PROMPT_BASE.format(lista="\n".join(f"{c} | {n}" for c, n in lista.items()))
+    #
     if texto:
+        # Se houver texto extraídos dos documentos salva em uma string
         prompt += f"\n\n--- TEXTO DO DOCUMENTO ---\n{texto}"
     if not imagens:
+        # Se não houver imagens, não há necessidade de chamar a API de visão para ler.
         usuario = prompt
     else:
+        # Caso tenha imagens envia todas para a API de visão para extrair os dados
         prompt += "\n\nAs imagens a seguir são páginas do documento, já na orientação correta; leia todas."
         usuario = [{"type": "text", "text": prompt}] + [
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}} for b in imagens]
-    return [{"role": "system", "content": sistema}, {"role": "user", "content": usuario}]
+        return [{"role": "system", "content": sistema}, {"role": "user", "content": usuario}]
 
 
 def _chamar(fn, messages: list) -> dict:
@@ -325,18 +343,23 @@ def _chamar(fn, messages: list) -> dict:
     devolver novamente itens já extraídos com pequenas diferenças de descrição.
     A divergência de total passa a ser um aviso para conferência humana.
     """
+    # Chama a API e recebe a resposta
     resposta = fn(messages)
     try:
+        # Normaliza a resposta para json padrão
         d = _normalizar(_extrair_json(resposta))
     except (ValueError, json.JSONDecodeError) as e:
+        # Caso dê erro no json, chama novamente
         retry = messages + [{"role": "assistant", "content": resposta or ""},
                             {"role": "user", "content": f"Resposta inválida ({e}). Responda novamente somente com o JSON completo, sem repetir instruções."}]
+        # Tenta normalizar o json novamente
         d = _normalizar(_extrair_json(fn(retry)))
-
+    # Revisa o total das cotações para ver se bate com o total dos produtos
     total = d.get("total_documento")
     if total is not None:
         soma = sum(i["total_linha"] for i in d["itens"])
         falta = round(total - soma, 2)
+        # Caso a divergência da soma do produto com o total da cotação seja maior de R$0,05
         if abs(falta) > 0.05:
             aviso = (
                 f"Conferência necessária: total das linhas ({soma:.2f}) difere do total "
@@ -347,11 +370,13 @@ def _chamar(fn, messages: list) -> dict:
             d["aviso_leitura"] = f"{anterior} | {aviso}" if anterior else aviso
     return d
 
-
+# Recebe o arquivo, o nome do arquivo, e a lista de produtos que estamos procurando.
 def extract(filename: str, data: bytes, lista: dict) -> dict:
     texto, imagens = ler_documento(filename, data)
+    # Caso não tenha imagem nem texto, retorna erro.
     if not texto and not imagens:
         raise ValueError("Não consegui ler nenhum conteúdo deste arquivo (sem texto e sem imagem útil)")
+    # Se a quantidade de imagens passar do máximo
     if len(imagens) > MAX_IMAGENS:
         raise ValueError(f"Documento escaneado com {len(imagens)} páginas; o limite é {MAX_IMAGENS}")
     messages = _mensagens(texto, imagens, lista)
@@ -361,6 +386,7 @@ def extract(filename: str, data: bytes, lista: dict) -> dict:
         except Exception as e:
             raise RuntimeError(f"Falha na leitura por imagem (modelo {GROQ_VISION_MODEL}; confira GROQ_VISION_MODEL): {e}")
     try:
+        # Faz a chamada para API
         return _chamar(lambda m: _groq(GROQ_MODEL, m, json_mode=True), messages)
     except Exception as e_groq:
         print(f"[extractor] Groq falhou ({str(e_groq)[:200]}); tentando a reserva Cloudflare", flush=True)
