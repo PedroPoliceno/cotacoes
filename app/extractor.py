@@ -168,31 +168,45 @@ def ler_documento(filename: str, data: bytes):
 # ---------------------------------------------------------------- resposta do modelo
 def _num(v):
     """'1.234,56' / 'R$ 94,50' / '1.000' -> float. Modelos menores às vezes devolvem número como texto."""
+    # Testa se v é nulo ou é um número(int ou float).
     if v is None or isinstance(v, (int, float)):
         return v
+    # Busca qualquer caracter que não seja um número na string e apaga.
     s = re.sub(r"[^\d,.\-]", "", str(v))
     if "," in s:
+        # Substitui pontos e vírgulas para seguir o padrão de float.
         s = s.replace(".", "").replace(",", ".")
+        # Verifica se a string atende aos padrões de números grandes (1.000, 55.000, etc...), ele busca três casas depois do ponto.
     elif re.fullmatch(r"-?\d{1,3}(\.\d{3})+", s):
+        # Apaga o ponto
         s = s.replace(".", "")
     try:
+        # Retorna a string convertida em float
         return float(s)
     except ValueError:
+        # Em caso de erro, retorna None
         return None
 
 
 def _extrair_json(conteudo: str) -> dict:
+    # Ele apaga parte de raciocínio da resposta do Agente.
     c = re.sub(r"<think>.*?</think>", "", conteudo or "", flags=re.S)
+    # Procura chaves dentro do retorno da API
     a = c.find("{")
+    # Se não for encontrado nenhuma chave, a resposta não contém nenhum JSON
     if a < 0:
         raise ValueError("a resposta não contém JSON")
+    # Salva a resposta a partir do index da primeira chave "{"
     c = c[a:]
     try:
+        # Retorna um dicionário da resposta até o fechamento das chaves '}'
         return json.loads(c[:c.rfind("}") + 1])
+    # Se der erro na conversão do json para dict, passa sem quebrar
     except json.JSONDecodeError:
         pass
     # resposta cortada no meio: fica com os itens que vieram completos
     prof, em_str, esc, ultimo = 0, False, False, None
+    # Verifica se a resposta gerada pela API não veio cortada
     for k, ch in enumerate(c):
         if em_str:
             if esc:
@@ -211,22 +225,29 @@ def _extrair_json(conteudo: str) -> dict:
                 ultimo = k
     if ultimo is None:
         raise ValueError("JSON cortado antes do primeiro item")
+    # Gera um dicionário com o conteúdo de dentro das chaves achadas na resposta
     d = json.loads(c[:ultimo + 1] + "]}")
+    # Coloca um aviso dentro do dicionário sobre a resposta cortada
     d["aviso_leitura"] = "A resposta da IA veio cortada; só os itens completos foram aproveitados"
     return d
 
 
 def _normalizar(d: dict) -> dict:
+    # Verifica se a variável é um dicionário, e verifica se a chave "itens" está presente
     if not isinstance(d, dict) or not isinstance(d.get("itens"), list):
         raise ValueError("JSON sem a lista 'itens'")
     for k in ("total_documento", "total_documento_brl", "pedido_minimo"):
+        # Transforma cada valor das chaves acima em float válido
         d[k] = _num(d.get(k))
-    for it in d["itens"]:
+    for itens in d["itens"]:
+        # Para cada item extraído pega as informações abaixo e transforma em float válido
         for k in ("quantidade", "preco_unitario", "total_linha", "icms_pct", "ipi_pct", "fator_base"):
-            it[k] = _num(it.get(k))
-        faltando = [k for k in ("descricao", "quantidade", "preco_unitario", "total_linha") if it.get(k) in (None, "")]
+            itens[k] = _num(itens.get(k))
+        # Para as chaves que aparecem vazias ou nulas de um item, são salvas na variável 'faltando'.
+        faltando = [k for k in ("descricao", "quantidade", "preco_unitario", "total_linha") if itens.get(k) in (None, "")]
+        # Gera o erro do item faltando uma informação
         if faltando:
-            raise ValueError(f"item sem {', '.join(faltando)}: {it.get('descricao')}")
+            raise ValueError(f"item sem {', '.join(faltando)}: {itens.get('descricao')}")
     return d
 
 
