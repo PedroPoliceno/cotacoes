@@ -128,6 +128,12 @@
       max-width: 100%;
     }
 
+    .browser {
+      width: 65px;
+      overflow: hidden;
+      white-space: nowrap;
+    }
+
     /* Barra de controles e parâmetros */
     .toolbar {
       display: flex;
@@ -374,8 +380,9 @@
       <p class="step-desc">Aceita PDF, imagens, Excel (.xlsx), CSV ou TXT.</p>
       <div id="drop" class="file-box">
 	<p>Arraste e solte as cotações aqui ou selecione abaixo:</p>
-	<input type="file" id="f" multiple>
+	<input type="file" id="f" multiple class="browser">
       </div>
+      <span id="st"></span>
     </div>
   </div>
 
@@ -397,7 +404,6 @@
     </div>
 
     <div class="actions-group">
-      <span id="st"></span>
       <button id="clear" type="button">Limpar</button>
       <button id="go" type="button">Processar Cotações</button>
       <button id="dl" type="button" disabled>Baixar Planilha (.xlsx)</button>
